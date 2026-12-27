@@ -46,12 +46,21 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - run: just ${{ matrix.recipe }}
+      - run: git rev-parse HEAD
 
-      - name: Record commit and checksums
+      # The build container runs as root, and git refuses to read the commit
+      # for the build stamp from a checkout owned by another user.
+      - name: Build in the recipe's container
+        if: runner.os == 'Linux'
         run: |
-          git rev-parse HEAD
-          shasum -a 256 build/${{ matrix.library }}.*
+          sudo chown -R root:root .
+          sudo env "PATH=$PATH" just ${{ matrix.recipe }}
+
+      - name: Build on macOS
+        if: runner.os == 'macOS'
+        run: just ${{ matrix.recipe }}
+
+      - run: shasum -a 256 build/${{ matrix.library }}.*
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
