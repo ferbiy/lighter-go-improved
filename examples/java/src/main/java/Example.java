@@ -13,7 +13,7 @@ public class Example {
 
     static final int  CHAIN_ID      = 304;
     static final long ACCOUNT_INDEX = 100L;
-    static final int  MARKET_INDEX  = 0;       // ETH market
+    static final long MARKET_INDEX  = 0;       // ETH market
     static final long BASE_AMOUNT   = 10_000L;
     static final int  PRICE         = 400_000;
     static final int  ORDER_TYPE    = 0;       // limit
@@ -45,6 +45,18 @@ public class Example {
         );
         if (err != null) {
             System.err.println("[" + apiKeyIndex + "] CreateClient error: " + err);
+            return;
+        }
+
+        // GenerateAPIKey returns a secp256k1 ECDSA key, registered with SignChangeECDSAPubKey (tx type 54).
+        // The L1 wallet signs messageToSign and the signature goes into the L1Sig field of txInfo before sending.
+        // Legacy Schnorr keys (GenerateSchnorrAPIKey) are registered with SignChangePubKey instead.
+        LighterLib.SignedTxResponse.ByValue changePubKey = lib.SignChangeECDSAPubKey(
+            publicKey, /* skipNonce */ (byte) 0, /* nonce */ 0L, apiKeyIndex, ACCOUNT_INDEX);
+        try {
+            changePubKey.readAndFree(lib);
+        } catch (RuntimeException e) {
+            System.err.println("[" + apiKeyIndex + "] SignChangeECDSAPubKey error: " + e.getMessage());
             return;
         }
 

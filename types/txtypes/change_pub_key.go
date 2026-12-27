@@ -7,6 +7,7 @@ import (
 	gFp5 "github.com/elliottech/poseidon_crypto/field/goldilocks_quintic_extension"
 	p2 "github.com/elliottech/poseidon_crypto/hash/poseidon2_goldilocks_plonky2"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
 var _ TxInfo = (*L2ChangePubKeyTxInfo)(nil)
@@ -15,7 +16,7 @@ type L2ChangePubKeyTxInfo struct {
 	AccountIndex int64
 	ApiKeyIndex  uint8
 
-	PubKey []byte
+	PubKey [40]byte
 	L1Sig  string
 
 	ExpiredAt  int64
@@ -68,8 +69,15 @@ func (txInfo *L2ChangePubKeyTxInfo) Validate() error {
 		return ErrExpiredAtInvalid
 	}
 
-	if !IsValidPubKeyLength(txInfo.PubKey) {
-		return ErrPubKeyInvalid
+	if txInfo.L1Sig != "" {
+		// Decode from signature string to get the signature byte array
+		signatureContent, err := hexutil.Decode(txInfo.L1Sig)
+		if err != nil {
+			return ErrInvalidL1Signature
+		}
+		if len(signatureContent) != L1SignatureLength {
+			return ErrInvalidL1Signature
+		}
 	}
 
 	return nil
@@ -78,7 +86,7 @@ func (txInfo *L2ChangePubKeyTxInfo) Validate() error {
 func (txInfo *L2ChangePubKeyTxInfo) GetL1SignatureBody() string {
 	signatureBody := fmt.Sprintf(
 		TemplateChangePubKey,
-		common.Bytes2Hex(txInfo.PubKey),
+		common.Bytes2Hex(txInfo.PubKey[:]),
 		getHex10FromUint64(uint64(txInfo.Nonce)),
 		getHex10FromUint64(uint64(txInfo.AccountIndex)),
 		getHex10FromUint64(uint64(txInfo.ApiKeyIndex)),
@@ -101,7 +109,7 @@ func (txInfo *L2ChangePubKeyTxInfo) Hash(lighterChainId uint32) (msgHash []byte,
 	elems = append(elems, g.GoldilocksField(txInfo.AccountIndex))
 	elems = append(elems, g.GoldilocksField(txInfo.ApiKeyIndex))
 
-	pubKey, err := gFp5.FromCanonicalLittleEndianBytes(txInfo.PubKey)
+	pubKey, err := gFp5.FromCanonicalLittleEndianBytes(txInfo.PubKey[:])
 	if err != nil {
 		return nil, ErrPubKeyInvalid
 	}

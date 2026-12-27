@@ -59,6 +59,12 @@ const (
 	TxTypeL2UpdateAccountConfig      = 41
 	TxTypeL2UpdateAccountAssetConfig = 42
 
+	TxTypeBinaryOptionsOperatorCreateMarket = 49
+	TxTypeBinaryOptionsOperatorSettleMarket = 50
+	TxTypeBinaryOptionsOperatorUpdateMarket = 52
+
+	TxTypeL2ChangeECDSAPubKey = 54
+
 	TxTypeL1BurnShares    = 30
 	TxTypeL1RegisterAsset = 31
 	TxTypeL1UpdateAsset   = 32
@@ -123,6 +129,13 @@ const (
 	AccountAssetMarginMode_MarginEnabled  = 1 // means account is using this asset as margin
 )
 
+// Market Type
+const (
+	MarketTypePerps         uint8 = 0
+	MarketTypeSpot          uint8 = 1
+	MarketTypeBinaryOptions uint8 = 2
+)
+
 // Asset Route Type
 const (
 	AssetRouteType_Perps = 0
@@ -156,12 +169,28 @@ const (
 	MinApiKeyIndex        uint8 = 0
 	MaxApiKeyIndex        uint8 = 254 // (1 << 8) - 2
 
-	MinMarketIndex      int16 = 0
-	MinPerpsMarketIndex int16 = 0
-	MaxPerpsMarketIndex int16 = 254 // (1 << 8) - 2
-	NilMarketIndex      int16 = 255
-	MinSpotMarketIndex  int16 = 2048 // (1 << 11)
-	MaxSpotMarketIndex  int16 = 4094 // (1 << 12) - 2
+	MinMarketIndex      int64 = 0
+	MaxMarketIndex      int64 = (1 << 48) - 1
+	MinPerpsMarketIndex int64 = 0
+	// 255 matches the legacy nil market slot so legacy cancel-all signatures (8-bit market index, nil = 255)
+	// stay valid and are interpreted as a nil market index. 255 is never assignable as a real market index.
+	NilMarketIndex int64 = 255
+
+	// Market slots are internal positions an order book is created on; they are
+	// distinct from the public market index users trade with.
+	MinPerpsMarketSlot         int16 = 0
+	MaxPerpsMarketSlot         int16 = 254  // (1 << 8) - 2
+	MinSpotMarketSlot          int16 = 2048 // (1 << 11)
+	MaxSpotMarketSlot          int16 = 4094 // (1 << 12) - 2
+	MinBinaryOptionsMarketSlot int16 = 1000
+	MaxBinaryOptionsMarketSlot int16 = 2000
+
+	BinaryOptionsSettlementTypeDiscrete   uint8 = 0
+	BinaryOptionsSettlementTypeContinuous uint8 = 1
+
+	MaxExtensionMultiplier int64 = (1 << 56) - 1
+	MaxOpenInterest        int64 = (1 << 56) - 1
+	MaxOrderQuoteAmount    int64 = (1 << 48) - 1
 
 	NilIntegratorIndex    = 0
 	NilIntegratorTakerFee = 0
@@ -232,6 +261,8 @@ const (
 	NilOrderTriggerPrice uint32 = 0
 	MinOrderTriggerPrice uint32 = 1
 	MaxOrderTriggerPrice uint32 = (1 << 32) - 1
+
+	NilOrderVersion int64 = 0
 
 	MaxGroupedOrderCount int64 = 3
 

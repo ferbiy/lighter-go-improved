@@ -1,13 +1,18 @@
 package client
 
 import (
+	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
+	"github.com/elliottech/lighter-go/signer"
 	curve "github.com/elliottech/poseidon_crypto/curve/ecgfp5"
 	schnorr "github.com/elliottech/poseidon_crypto/signature/schnorr"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
+
 )
 
 // SharedClientManager holds the global txClient and backupTxClients
@@ -20,8 +25,21 @@ var (
 	allTxClients            map[int64]map[uint8]*TxClient // accountIndex -> apiKeyIndex -> client
 )
 
-// GenerateAPIKey generates a new API key pair from a seed
+// GenerateAPIKey generates a new secp256k1 ECDSA API key pair (32-byte private key, 33-byte compressed public key).
+// Register it with SignChangeECDSAPubKey. Use GenerateSchnorrAPIKey for the legacy 40-byte Schnorr keys.
 func GenerateAPIKey() (string, string, error) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		return "", "", err
+	}
+	publicKeyStr := hexutil.Encode(crypto.CompressPubkey(&key.PublicKey))
+	privateKeyStr := hexutil.Encode(crypto.FromECDSA(key))
+
+	return privateKeyStr, publicKeyStr, nil
+}
+
+// GenerateSchnorrAPIKey generates a new Schnorr API key pair (40-byte private and public keys). Register it with SignChangePubKey.
+func GenerateSchnorrAPIKey() (string, string, error) {
 	key := curve.SampleScalar()
 	publicKeyStr := hexutil.Encode(schnorr.SchnorrPkFromSk(key).ToLittleEndianBytes())
 	privateKeyStr := hexutil.Encode(key.ToLittleEndianBytes())
@@ -93,17 +111,26 @@ func CreateClient(httpClient MinimalHTTPClient, privateKey string, chainId uint3
 
 // Check validates that the client exists and the API key matches the one on the server
 func (c *TxClient) Check() error {
+	if c.HTTP() == nil {
+		return fmt.Errorf("apiClient should not be nil")
+	}
 	// check that the API key registered on Lighter matches this one
 	publicKey, err := c.HTTP().GetApiKey(c.accountIndex, c.apiKeyIndex)
 	if err != nil {
 		return fmt.Errorf("failed to get Api Keys. err: %v", err)
 	}
 
-	pubKeyBytes := c.GetKeyManager().PubKeyBytes()
-	pubKeyStr := hexutil.Encode(pubKeyBytes[:])
-	pubKeyStr = strings.Replace(pubKeyStr, "0x", "", 1)
+	pubKeyStrs := []string{hex.EncodeToString(c.GetKeyManager().PubKeyBytes())}
+	// Lighter returns an ECDSA api key as the checksummed 0x address of its public key, and a Schnorr key as plain hex.
+	if ecdsaKey, ok := c.GetKeyManager().(*signer.ECDSAKeyManager); ok {
+		address, rhAddress := ecdsaKey.Address(), ecdsaKey.AddressWithDomain(signer.RHECDSAAddressDomain)
+		pubKeyStrs = []string{hex.EncodeToString(address[:]), hex.EncodeToString(rhAddress[:])}
+	}
+	matches := func(publicKey string) bool {
+		return slices.Contains(pubKeyStrs, strings.ToLower(strings.TrimPrefix(publicKey, "0x")))
+	}
 
-	if publicKey == pubKeyStr {
+	if matches(publicKey) {
 		return nil
 	}
 
@@ -114,8 +141,8 @@ func (c *TxClient) Check() error {
 	if err != nil {
 		return fmt.Errorf("failed to get Api Keys. err: %v", err)
 	}
-	if publicKey != pubKeyStr {
-		return fmt.Errorf("private key does not match the one on Lighter. ownPubKey: %s response: %+v", pubKeyStr, publicKey)
+	if !matches(publicKey) {
+		return fmt.Errorf("private key does not match the one on Lighter. ownPubKey: %s response: %+v", pubKeyStrs[0], publicKey)
 	}
 	return nil
 }

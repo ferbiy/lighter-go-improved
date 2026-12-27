@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/elliottech/lighter-go/signer"
 	g "github.com/elliottech/poseidon_crypto/field/goldilocks"
@@ -23,19 +24,50 @@ type TransactOpts struct {
 }
 
 type L2TxAttributes struct {
-	IntegratorAccountIndex *int64
-	IntegratorTakerFee     *uint32
-	IntegratorMakerFee     *uint32
-	SkipNonce              *uint8
-	CancelAllMarketIndex   *int16
-	SelfTradeBehaviorMode  *uint8
-	SelfTradeEqualityMode  *uint8
+	IntegratorAccountIndex         *int64
+	IntegratorTakerFee             *uint32
+	IntegratorMakerFee             *uint32
+	SkipNonce                      *uint8
+	CancelAllMarketIndex           *int64
+	SelfTradeBehaviorMode          *uint8
+	SelfTradeEqualityMode          *uint8
+	OrderVersion                   *int64
+	RevokePubKeyWithoutL1Signature *uint8
+}
+
+func (attr *L2TxAttributes) IsEmpty() bool {
+	return attr == nil ||
+		(attr.IntegratorAccountIndex == nil &&
+			attr.IntegratorTakerFee == nil &&
+			attr.IntegratorMakerFee == nil &&
+			attr.SkipNonce == nil &&
+			attr.CancelAllMarketIndex == nil &&
+			attr.SelfTradeBehaviorMode == nil &&
+			attr.SelfTradeEqualityMode == nil &&
+			attr.OrderVersion == nil &&
+			attr.RevokePubKeyWithoutL1Signature == nil)
 }
 
 type PublicKey = gFp5.Element
 
 type ChangePubKeyReq struct {
-	PubKey [40]byte
+	PubKey *[signer.SchnorrPubKeyLength]byte
+}
+
+func ChangePubKeyReqFromBytes(pubKeyBytes []byte) *ChangePubKeyReq {
+	var pubKey [signer.SchnorrPubKeyLength]byte
+	copy(pubKey[:], pubKeyBytes)
+	return &ChangePubKeyReq{PubKey: &pubKey}
+}
+
+type ChangeECDSAPubKeyReq struct {
+	PubKey *[signer.ECDSACompressedPubKeyLength]byte
+}
+
+func ChangeECDSAPubKeyReqFromBytes(pubKeyBytes []byte) *ChangeECDSAPubKeyReq {
+	var pubKey [signer.ECDSACompressedPubKeyLength]byte
+	copy(pubKey[:], pubKeyBytes)
+	return &ChangeECDSAPubKeyReq{PubKey: &pubKey}
 }
 
 type ApproveIntegratorTxReq struct {
@@ -64,7 +96,7 @@ type WithdrawTxReq struct {
 }
 
 type CreateOrderTxReq struct {
-	MarketIndex      int16
+	MarketIndex      int64
 	ClientOrderIndex int64
 	BaseAmount       int64
 	Price            uint32
@@ -82,7 +114,7 @@ type CreateGroupedOrdersTxReq struct {
 }
 
 type ModifyOrderTxReq struct {
-	MarketIndex  int16
+	MarketIndex  int64
 	Index        int64
 	BaseAmount   int64
 	Price        uint32
@@ -90,7 +122,7 @@ type ModifyOrderTxReq struct {
 }
 
 type CancelOrderTxReq struct {
-	MarketIndex int16
+	MarketIndex int64
 	Index       int64
 }
 
@@ -133,15 +165,63 @@ type BurnSharesTxReq struct {
 }
 
 type UpdateLeverageTxReq struct {
-	MarketIndex           int16
+	MarketIndex           int64
 	InitialMarginFraction uint16
 	MarginMode            uint8
 }
 
 type UpdateMarginTxReq struct {
-	MarketIndex int16
+	MarketIndex int64
 	USDCAmount  int64
 	Direction   uint8
+}
+
+// BinaryOptionsOperatorCreateMarketTxReq creates a binary options market with USDC as base and quote asset.
+// SizeExtensionMultiplier and QuoteExtensionMultiplier are derived from SizeDecimals, PriceDecimals and SettlementCap.
+type BinaryOptionsOperatorCreateMarketTxReq struct {
+	MarketSlot       int16
+	StartTimestampMs int64
+	EndTimestampMs   int64
+
+	// SettlementCap is the maximum settlement value of a share in price ticks.
+	SettlementCap uint32
+	// SettlementType is txtypes.BinaryOptionsSettlementTypeDiscrete or txtypes.BinaryOptionsSettlementTypeContinuous.
+	SettlementType    uint8
+	DefaultPrice      uint32
+	TakerFee          uint32
+	MakerFee          uint32
+	MinBaseAmount     int64
+	MinQuoteAmount    int64
+	OrderQuoteLimit   int64
+	OpenInterestLimit int64
+	IsFrozen          uint8
+
+	Symbol        string
+	SizeDecimals  uint8
+	PriceDecimals uint8
+}
+
+type BinaryOptionsOperatorSettleMarketTxReq struct {
+	MarketSlot      int16
+	MarketIndex     int64
+	SettlementPrice uint32
+	IsRefund        uint8
+}
+
+type BinaryOptionsOperatorUpdateMarketTxReq struct {
+	MarketSlot       int16
+	MarketIndex      int64
+	StartTimestampMs int64
+	EndTimestampMs   int64
+
+	TakerFee          uint32
+	MakerFee          uint32
+	LiquidationFee    uint32 // only applies to perps markets; must be zero for spot and binary options markets
+	MinBaseAmount     int64
+	MinQuoteAmount    int64
+	OrderQuoteLimit   int64
+	OpenInterestLimit int64
+	IsFrozen          uint8
 }
 
 type UpdateAccountConfigTxReq struct {
@@ -162,12 +242,14 @@ func ConstructAuthToken(key signer.Signer, deadline time.Time, ops *TransactOpts
 	}
 	message := fmt.Sprintf("%v:%v:%v", deadline.Unix(), *ops.FromAccountIndex, *ops.ApiKeyIndex)
 
-	msgInField, err := g.ArrayFromCanonicalLittleEndianBytes([]byte(message))
-	if err != nil {
-		return "", fmt.Errorf("failed to convert bytes to field element. message: %s, error: %w", message, err)
+	msgHash := []byte(message)
+	if km, ok := key.(signer.KeyManager); !ok || km.KeyType() == signer.KeyTypeSchnorr {
+		msgInField, err := g.ArrayFromCanonicalLittleEndianBytes(msgHash)
+		if err != nil {
+			return "", fmt.Errorf("failed to convert bytes to field element. message: %s, error: %w", message, err)
+		}
+		msgHash = p2.HashToQuinticExtension(msgInField).ToLittleEndianBytes()
 	}
-
-	msgHash := p2.HashToQuinticExtension(msgInField).ToLittleEndianBytes()
 
 	signatureBytes, err := key.Sign(msgHash, p2.NewPoseidon2())
 	if err != nil {
@@ -179,43 +261,46 @@ func ConstructAuthToken(key signer.Signer, deadline time.Time, ops *TransactOpts
 }
 
 func ConstructL2TxAttributes(attr *L2TxAttributes) txtypes.L2TxAttributes {
-	if attr == nil ||
-		(attr.IntegratorAccountIndex == nil &&
-			attr.IntegratorTakerFee == nil &&
-			attr.IntegratorMakerFee == nil &&
-			attr.SkipNonce == nil &&
-			attr.CancelAllMarketIndex == nil &&
-			attr.SelfTradeBehaviorMode == nil &&
-			attr.SelfTradeEqualityMode == nil) {
+	if attr.IsEmpty() {
 		return nil
 	}
 	l2TxAttributes := txtypes.L2TxAttributes{}
 	if attr.IntegratorAccountIndex != nil {
-		l2TxAttributes[txtypes.AttributeTypeIntegratorAccountIndex] = int(*attr.IntegratorAccountIndex)
+		l2TxAttributes[txtypes.AttributeTypeIntegratorAccountIndex] = int64(*attr.IntegratorAccountIndex)
 	}
 	if attr.IntegratorTakerFee != nil {
-		l2TxAttributes[txtypes.AttributeTypeIntegratorTakerFee] = int(*attr.IntegratorTakerFee)
+		l2TxAttributes[txtypes.AttributeTypeIntegratorTakerFee] = int64(*attr.IntegratorTakerFee)
 	}
 	if attr.IntegratorMakerFee != nil {
-		l2TxAttributes[txtypes.AttributeTypeIntegratorMakerFee] = int(*attr.IntegratorMakerFee)
+		l2TxAttributes[txtypes.AttributeTypeIntegratorMakerFee] = int64(*attr.IntegratorMakerFee)
 	}
 	if attr.SkipNonce != nil {
-		l2TxAttributes[txtypes.AttributeTypeSkipTxNonce] = int(*attr.SkipNonce)
+		l2TxAttributes[txtypes.AttributeTypeSkipTxNonce] = int64(*attr.SkipNonce)
 	}
 	if attr.CancelAllMarketIndex != nil {
-		l2TxAttributes[txtypes.AttributeTypeCancelAllMarketIndex] = int(*attr.CancelAllMarketIndex)
+		l2TxAttributes[txtypes.AttributeTypeCancelAllMarketIndex] = int64(*attr.CancelAllMarketIndex)
 	}
 	if attr.SelfTradeBehaviorMode != nil {
-		l2TxAttributes[txtypes.AttributeTypeSelfTradeBehaviorMode] = int(*attr.SelfTradeBehaviorMode)
+		l2TxAttributes[txtypes.AttributeTypeSelfTradeBehaviorMode] = int64(*attr.SelfTradeBehaviorMode)
 	}
 	if attr.SelfTradeEqualityMode != nil {
-		l2TxAttributes[txtypes.AttributeTypeSelfTradeEqualityMode] = int(*attr.SelfTradeEqualityMode)
+		l2TxAttributes[txtypes.AttributeTypeSelfTradeEqualityMode] = int64(*attr.SelfTradeEqualityMode)
+	}
+	if attr.OrderVersion != nil {
+		l2TxAttributes[txtypes.AttributeTypeOrderOrderVersion] = int64(*attr.OrderVersion)
+	}
+	if attr.RevokePubKeyWithoutL1Signature != nil {
+		l2TxAttributes[txtypes.AttributeTypeRevokePubKeyWithoutL1Signature] = int64(*attr.RevokePubKeyWithoutL1Signature)
 	}
 	return l2TxAttributes
 }
 
-func ConstructChangePubKeyTx(key signer.Signer, lighterChainId uint32, tx *ChangePubKeyReq, ops *TransactOpts) (*txtypes.L2ChangePubKeyTxInfo, error) {
-	convertedTx := ConvertChangePubKeyTx(tx, ops)
+func ConstructChangePubKeyTx(key signer.KeyManager, lighterChainId uint32, tx *ChangePubKeyReq, ops *TransactOpts) (*txtypes.L2ChangePubKeyTxInfo, error) {
+	if key != nil && key.KeyType() != signer.KeyTypeSchnorr {
+		return nil, fmt.Errorf("key must be of type Schnorr to sign ChangePubKeyTx")
+	}
+
+	convertedTx := ConvertChangePubKeyTx(tx, key, ops)
 	err := convertedTx.Validate()
 	if err != nil {
 		return nil, err
@@ -225,14 +310,45 @@ func ConstructChangePubKeyTx(key signer.Signer, lighterChainId uint32, tx *Chang
 	if err != nil {
 		return nil, err
 	}
+	convertedTx.SignedHash = ethCommon.Bytes2Hex(msgHash)
 
-	signature, err := key.Sign(msgHash, p2.NewPoseidon2())
+	if key != nil {
+		signature, err := key.Sign(msgHash, p2.NewPoseidon2())
+		if err != nil {
+			return nil, err
+		}
+		convertedTx.Sig = signature
+	}
+
+	return convertedTx, nil
+}
+
+// The tx is signed by the key it installs, so `key` must be the ECDSA key manager of `tx.PubKey`.
+func ConstructChangeECDSAPubKeyTx(key signer.KeyManager, lighterChainId uint32, tx *ChangeECDSAPubKeyReq, ops *TransactOpts) (*txtypes.L2ChangeECDSAPubKeyTxInfo, error) {
+	if key != nil && key.KeyType() != signer.KeyTypeECDSA {
+		return nil, fmt.Errorf("key manager must be of type ECDSA to sign ChangeECDSAPubKeyTx")
+	}
+
+	convertedTx := ConvertChangeECDSAPubKeyTx(tx, key, ops)
+	err := convertedTx.Validate()
 	if err != nil {
 		return nil, err
 	}
 
+	msgHash, err := convertedTx.Hash(lighterChainId)
+	if err != nil {
+		return nil, err
+	}
 	convertedTx.SignedHash = ethCommon.Bytes2Hex(msgHash)
-	convertedTx.Sig = signature
+
+	if key != nil {
+		signature, err := key.Sign(msgHash, p2.NewPoseidon2())
+		if err != nil {
+			return nil, err
+		}
+		convertedTx.Sig = signature
+	}
+
 	return convertedTx, nil
 }
 
@@ -589,6 +705,75 @@ func ConstructUpdateLeverageTx(key signer.Signer, lighterChainId uint32, tx *Upd
 	return convertedTx, nil
 }
 
+func ConstructBinaryOptionsOperatorCreateMarketTx(key signer.Signer, lighterChainId uint32, tx *BinaryOptionsOperatorCreateMarketTxReq, ops *TransactOpts) (*txtypes.BinaryOptionsOperatorCreateMarketTxInfo, error) {
+	convertedTx := ConvertBinaryOptionsOperatorCreateMarketTx(tx, ops)
+	if len(tx.Symbol) >= len(convertedTx.Symbol) || !utf8.ValidString(tx.Symbol) {
+		return nil, txtypes.ErrInvalidMarketSymbol
+	}
+	err := convertedTx.Validate()
+	if err != nil {
+		return nil, err
+	}
+
+	msgHash, err := convertedTx.Hash(lighterChainId)
+	if err != nil {
+		return nil, err
+	}
+
+	signature, err := key.Sign(msgHash, p2.NewPoseidon2())
+	if err != nil {
+		return nil, err
+	}
+
+	convertedTx.SignedHash = ethCommon.Bytes2Hex(msgHash)
+	convertedTx.Sig = signature
+	return convertedTx, nil
+}
+
+func ConstructBinaryOptionsOperatorSettleMarketTx(key signer.Signer, lighterChainId uint32, tx *BinaryOptionsOperatorSettleMarketTxReq, ops *TransactOpts) (*txtypes.BinaryOptionsOperatorSettleMarketTxInfo, error) {
+	convertedTx := ConvertBinaryOptionsOperatorSettleMarketTx(tx, ops)
+	err := convertedTx.Validate()
+	if err != nil {
+		return nil, err
+	}
+
+	msgHash, err := convertedTx.Hash(lighterChainId)
+	if err != nil {
+		return nil, err
+	}
+
+	signature, err := key.Sign(msgHash, p2.NewPoseidon2())
+	if err != nil {
+		return nil, err
+	}
+
+	convertedTx.SignedHash = ethCommon.Bytes2Hex(msgHash)
+	convertedTx.Sig = signature
+	return convertedTx, nil
+}
+
+func ConstructBinaryOptionsOperatorUpdateMarketTx(key signer.Signer, lighterChainId uint32, tx *BinaryOptionsOperatorUpdateMarketTxReq, ops *TransactOpts) (*txtypes.BinaryOptionsOperatorUpdateMarketTxInfo, error) {
+	convertedTx := ConvertBinaryOptionsOperatorUpdateMarketTx(tx, ops)
+	err := convertedTx.Validate()
+	if err != nil {
+		return nil, err
+	}
+
+	msgHash, err := convertedTx.Hash(lighterChainId)
+	if err != nil {
+		return nil, err
+	}
+
+	signature, err := key.Sign(msgHash, p2.NewPoseidon2())
+	if err != nil {
+		return nil, err
+	}
+
+	convertedTx.SignedHash = ethCommon.Bytes2Hex(msgHash)
+	convertedTx.Sig = signature
+	return convertedTx, nil
+}
+
 func ConstructUpdateMarginTx(key signer.Signer, lighterChainId uint32, tx *UpdateMarginTxReq, ops *TransactOpts) (*txtypes.L2UpdateMarginTxInfo, error) {
 	convertedTx := ConvertUpdateMarginTx(tx, ops)
 	err := convertedTx.Validate()
@@ -790,15 +975,36 @@ func ConvertWithdrawTx(tx *WithdrawTxReq, ops *TransactOpts) *txtypes.L2Withdraw
 	}
 }
 
-func ConvertChangePubKeyTx(tx *ChangePubKeyReq, ops *TransactOpts) *txtypes.L2ChangePubKeyTxInfo {
-	return &txtypes.L2ChangePubKeyTxInfo{
+func ConvertChangePubKeyTx(tx *ChangePubKeyReq, key signer.KeyManager, ops *TransactOpts) *txtypes.L2ChangePubKeyTxInfo {
+	t := &txtypes.L2ChangePubKeyTxInfo{
 		AccountIndex:   *ops.FromAccountIndex,
 		ApiKeyIndex:    *ops.ApiKeyIndex,
-		PubKey:         tx.PubKey[:],
 		ExpiredAt:      ops.ExpiredAt,
 		Nonce:          *ops.Nonce,
 		L2TxAttributes: ConstructL2TxAttributes(ops.TxAttributes),
 	}
+	if tx.PubKey != nil {
+		t.PubKey = *tx.PubKey
+	} else if key != nil {
+		copy(t.PubKey[:], key.PubKeyBytes())
+	}
+	return t
+}
+
+func ConvertChangeECDSAPubKeyTx(tx *ChangeECDSAPubKeyReq, key signer.KeyManager, ops *TransactOpts) *txtypes.L2ChangeECDSAPubKeyTxInfo {
+	t := &txtypes.L2ChangeECDSAPubKeyTxInfo{
+		AccountIndex:   *ops.FromAccountIndex,
+		ApiKeyIndex:    *ops.ApiKeyIndex,
+		ExpiredAt:      ops.ExpiredAt,
+		Nonce:          *ops.Nonce,
+		L2TxAttributes: ConstructL2TxAttributes(ops.TxAttributes),
+	}
+	if tx.PubKey != nil {
+		t.PubKey = *tx.PubKey
+	} else if key != nil {
+		copy(t.PubKey[:], key.PubKeyBytes())
+	}
+	return t
 }
 
 func ConvertCreateSubAccountTx(ops *TransactOpts) *txtypes.L2CreateSubAccountTxInfo {
@@ -896,6 +1102,93 @@ func ConvertUpdateLeverageTx(tx *UpdateLeverageTxReq, ops *TransactOpts) *txtype
 		ExpiredAt:             ops.ExpiredAt,
 		Nonce:                 *ops.Nonce,
 		L2TxAttributes:        ConstructL2TxAttributes(ops.TxAttributes),
+	}
+}
+
+func ConvertBinaryOptionsOperatorCreateMarketTx(tx *BinaryOptionsOperatorCreateMarketTxReq, ops *TransactOpts) *txtypes.BinaryOptionsOperatorCreateMarketTxInfo {
+	var symbol [32]byte
+	copy(symbol[:], tx.Symbol)
+
+	quoteExtensionMultiplier := binaryOptionsQuoteExtensionMultiplier(tx.SizeDecimals, tx.PriceDecimals)
+
+	return &txtypes.BinaryOptionsOperatorCreateMarketTxInfo{
+		AccountIndex:             *ops.FromAccountIndex,
+		ApiKeyIndex:              *ops.ApiKeyIndex,
+		MarketSlot:               tx.MarketSlot,
+		MarketType:               txtypes.MarketTypeBinaryOptions,
+		BaseAssetId:              int16(txtypes.USDCAssetIndex),
+		QuoteAssetId:             int16(txtypes.USDCAssetIndex),
+		StartTimestampMs:         tx.StartTimestampMs,
+		EndTimestampMs:           tx.EndTimestampMs,
+		SizeExtensionMultiplier:  int64(tx.SettlementCap) * quoteExtensionMultiplier,
+		QuoteExtensionMultiplier: quoteExtensionMultiplier,
+		SettlementCap:            tx.SettlementCap,
+		SettlementType:           tx.SettlementType,
+		DefaultPrice:             tx.DefaultPrice,
+		TakerFee:                 tx.TakerFee,
+		MakerFee:                 tx.MakerFee,
+		MinBaseAmount:            tx.MinBaseAmount,
+		MinQuoteAmount:           tx.MinQuoteAmount,
+		OrderQuoteLimit:          tx.OrderQuoteLimit,
+		OpenInterestLimit:        tx.OpenInterestLimit,
+		IsFrozen:                 tx.IsFrozen,
+		Symbol:                   symbol,
+		SizeDecimals:             tx.SizeDecimals,
+		PriceDecimals:            tx.PriceDecimals,
+		ExpiredAt:                ops.ExpiredAt,
+		Nonce:                    *ops.Nonce,
+		L2TxAttributes:           ConstructL2TxAttributes(ops.TxAttributes),
+	}
+}
+
+// binaryOptionsQuoteExtensionMultiplier returns 10^(12 - sizeDecimals - priceDecimals): quote amounts are
+// scaled to USDC (6 decimals) times the collateral multiplier (6 decimals). Returns 0, which fails
+// validation, when the decimals do not fit.
+func binaryOptionsQuoteExtensionMultiplier(sizeDecimals, priceDecimals uint8) int64 {
+	exp := 12 - int(sizeDecimals) - int(priceDecimals)
+	if exp < 0 {
+		return 0
+	}
+	multiplier := int64(1)
+	for i := 0; i < exp; i++ {
+		multiplier *= 10
+	}
+	return multiplier
+}
+
+func ConvertBinaryOptionsOperatorSettleMarketTx(tx *BinaryOptionsOperatorSettleMarketTxReq, ops *TransactOpts) *txtypes.BinaryOptionsOperatorSettleMarketTxInfo {
+	return &txtypes.BinaryOptionsOperatorSettleMarketTxInfo{
+		AccountIndex:    *ops.FromAccountIndex,
+		ApiKeyIndex:     *ops.ApiKeyIndex,
+		MarketSlot:      tx.MarketSlot,
+		MarketIndex:     tx.MarketIndex,
+		SettlementPrice: tx.SettlementPrice,
+		IsRefund:        tx.IsRefund,
+		ExpiredAt:       ops.ExpiredAt,
+		Nonce:           *ops.Nonce,
+		L2TxAttributes:  ConstructL2TxAttributes(ops.TxAttributes),
+	}
+}
+
+func ConvertBinaryOptionsOperatorUpdateMarketTx(tx *BinaryOptionsOperatorUpdateMarketTxReq, ops *TransactOpts) *txtypes.BinaryOptionsOperatorUpdateMarketTxInfo {
+	return &txtypes.BinaryOptionsOperatorUpdateMarketTxInfo{
+		AccountIndex:      *ops.FromAccountIndex,
+		ApiKeyIndex:       *ops.ApiKeyIndex,
+		MarketSlot:        tx.MarketSlot,
+		MarketIndex:       tx.MarketIndex,
+		StartTimestampMs:  tx.StartTimestampMs,
+		EndTimestampMs:    tx.EndTimestampMs,
+		TakerFee:          tx.TakerFee,
+		MakerFee:          tx.MakerFee,
+		LiquidationFee:    tx.LiquidationFee,
+		MinBaseAmount:     tx.MinBaseAmount,
+		MinQuoteAmount:    tx.MinQuoteAmount,
+		OrderQuoteLimit:   tx.OrderQuoteLimit,
+		OpenInterestLimit: tx.OpenInterestLimit,
+		IsFrozen:          tx.IsFrozen,
+		ExpiredAt:         ops.ExpiredAt,
+		Nonce:             *ops.Nonce,
+		L2TxAttributes:    ConstructL2TxAttributes(ops.TxAttributes),
 	}
 }
 
