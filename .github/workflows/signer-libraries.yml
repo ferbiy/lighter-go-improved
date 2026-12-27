@@ -1,0 +1,68 @@
+name: Signer libraries
+
+# Builds the four libraries the bot bundles, with the justfile recipes.
+# The Linux recipes build on Debian 11, so the result does not need a newer
+# glibc than the hosts it runs on; the CI workflow's Linux build does.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            recipe: build-linux-amd64-docker
+            library: lighter-signer-linux-amd64
+          - runner: ubuntu-24.04-arm
+            recipe: build-linux-arm64-docker
+            library: lighter-signer-linux-arm64
+          - runner: ubuntu-24.04
+            recipe: build-windows-amd64-docker
+            library: lighter-signer-windows-amd64
+          - runner: macos-15
+            recipe: build-darwin-local
+            library: lighter-signer-darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # The pull request's own commit, not GitHub's temporary merge commit, so
+      # the libraries trace back to a commit that exists on the branch.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - run: git rev-parse HEAD
+
+      # The build container runs as root, and git refuses to read the commit
+      # for the build stamp from a checkout owned by another user.
+      - name: Build in the recipe's container
+        if: runner.os == 'Linux'
+        run: |
+          sudo chown -R root:root .
+          sudo env "PATH=$PATH" just ${{ matrix.recipe }}
+
+      - name: Build on macOS
+        if: runner.os == 'macOS'
+        run: just ${{ matrix.recipe }}
+
+      - run: shasum -a 256 build/${{ matrix.library }}.*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.library }}
+          path: build/${{ matrix.library }}.*

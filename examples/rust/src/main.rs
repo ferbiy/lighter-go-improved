@@ -6,7 +6,7 @@ use lighter_rust::LighterLib;
 
 const CHAIN_ID: i32 = 304;
 const ACCOUNT_INDEX: i64 = 100;
-const MARKET_INDEX: i32 = 0; // ETH market
+const MARKET_INDEX: i64 = 0; // ETH market
 const BASE_AMOUNT: i64 = 10_000;
 const PRICE: i32 = 400_000;
 const ORDER_TYPE: i32 = 0; // limit
@@ -37,6 +37,15 @@ fn run_example(lib: &LighterLib, api_key_index: i32) {
     if let Some(err) = lib.create_client(None, &private_key, CHAIN_ID, api_key_index, ACCOUNT_INDEX)
     {
         eprintln!("[{}] CreateClient error: {}", api_key_index, err);
+        return;
+    }
+
+    // generate_api_key returns a secp256k1 ECDSA key, registered with sign_change_ecdsa_pub_key (tx type 54).
+    // The L1 wallet signs message_to_sign and the signature goes into the L1Sig field of tx_info before sending.
+    // Legacy Schnorr keys (generate_schnorr_api_key) are registered with sign_change_pub_key instead.
+    let change_pub_key = lib.sign_change_ecdsa_pub_key(&public_key, 0, 0, api_key_index, ACCOUNT_INDEX);
+    if let Some(e) = change_pub_key.err {
+        eprintln!("[{}] SignChangeECDSAPubKey error: {}", api_key_index, e);
         return;
     }
 
